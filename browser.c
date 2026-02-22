@@ -26,22 +26,19 @@
 
 typedef struct Browser {
     int sockfd; 
-    struct sockaddr_in servaddr; 
-    char buffer[MAXLINE];
-    char msg[MAXLINE];
-    struct hostent* server;
 
     char url[MAXLINKLEN]; // current page URL
     char domain[MAXDOMAINLEN]; // current domain
     char path[MAXLINKLEN];  // current path
+    
     char* page_data; // current http get response
     char** page_links; // current first few links from current page
     char** history; // history of visited pages
     int history_index; // index of user position in history
      
     int use_proxy;
-    char* proxy_ip;
     int proxy_port; 
+    char* proxy_ip;
 } Browser;
 
 void get_url(Browser* browser);
@@ -222,25 +219,26 @@ void open_socket(Browser* browser) {
  * Attempts to connect to the host server.
  */
 void connect_server(Browser* browser) {
-    bzero(&(browser->servaddr), sizeof(browser->servaddr)); 
-    browser->servaddr.sin_family = AF_INET; 
+    struct sockaddr_in servaddr; 
+    bzero(&(servaddr), sizeof(servaddr)); 
+    servaddr.sin_family = AF_INET; 
 
     if (browser->use_proxy) {
-        browser->servaddr.sin_addr.s_addr = inet_addr(browser->proxy_ip);
-        browser->servaddr.sin_port = htons(browser->proxy_port);
+        servaddr.sin_addr.s_addr = inet_addr(browser->proxy_ip);
+        servaddr.sin_port = htons(browser->proxy_port);
     } else {
-        browser->server = gethostbyname(browser->domain);
-        if (browser->server == NULL) {
+        struct hostent* server = gethostbyname(browser->domain);
+        if (server == NULL) {
             printf("No such host %s\n", browser->domain);
             close(browser->sockfd);
             exit(1);
         }
-        struct in_addr** addr_list = (struct in_addr**) browser->server->h_addr_list;
-        browser->servaddr.sin_addr = *addr_list[0];
-        browser->servaddr.sin_port = htons(PORT); 
+        struct in_addr** addr_list = (struct in_addr**) server->h_addr_list;
+        servaddr.sin_addr = *addr_list[0];
+        servaddr.sin_port = htons(PORT); 
     }
 
-    if (connect(browser->sockfd, (struct sockaddr*)&(browser->servaddr), sizeof(browser->servaddr)) != 0) { 
+    if (connect(browser->sockfd, (struct sockaddr*)&(servaddr), sizeof(servaddr)) != 0) { 
         printf("Connection with server failed: %s\n", strerror(errno)); 
         exit(0); 
     } else {
@@ -282,7 +280,8 @@ void request(Browser* browser){
 /*
  * Recives HTTP response from server and writes it to memory.
  */
-void recieve(Browser* browser) {
+void recieve(Browser* browser) { 
+    char buffer[MAXLINE];
     int n;
     int size = 4096;
     int write_index = 0;
@@ -291,8 +290,8 @@ void recieve(Browser* browser) {
     browser->page_data = malloc(size * sizeof(char));
     MEMCHECK(browser->page_data);
 
-    while ((n = read(browser->sockfd, browser->buffer, MAXLINE - 1)) > 0) {
-        browser->buffer[n] = '\0';
+    while ((n = read(browser->sockfd, buffer, MAXLINE - 1)) > 0) {
+        buffer[n] = '\0';
 
         while (size < write_index + n + 1){
             size *= 2;
@@ -300,7 +299,7 @@ void recieve(Browser* browser) {
             MEMCHECK(browser->page_data);
         }
 
-        memcpy(browser->page_data + write_index, browser->buffer, n);
+        memcpy(browser->page_data + write_index, buffer, n);
         write_index += n;
     }
     
