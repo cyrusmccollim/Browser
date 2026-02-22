@@ -75,7 +75,8 @@ int main(int argc, char* argv[]){
     Browser* browser = calloc(1, sizeof(Browser));
 
     browser->use_proxy = 0;
-    if (argc == 2) {
+    if (argc == 3) {
+        printf("hi\n");
 	    browser->use_proxy = 1;
         browser->proxy_ip = argv[1];
         browser->proxy_port = atoi(argv[2]);
@@ -136,7 +137,7 @@ int main(int argc, char* argv[]){
  * Executes functions to display a brand new page.
  */
 void new_page(Browser* browser) {
-    system("clear");
+    //system("clear");
     get_url(browser);
     parse_url(browser);
     open_socket(browser);
@@ -151,7 +152,7 @@ void new_page(Browser* browser) {
  * Refreshes page by re-creating socket and re-executing functions.
  */
 void refresh_page(Browser* browser) {
-    system("clear");
+    //system("clear");
     close(browser->sockfd);
     open_socket(browser);
     connect_server(browser);
@@ -222,23 +223,25 @@ void open_socket(Browser* browser) {
  */
 void connect_server(Browser* browser) {
     bzero(&(browser->servaddr), sizeof(browser->servaddr)); 
-    
-    browser->server = gethostbyname(browser->domain);
-    if (browser->server == NULL) {
-        printf("No such host\n");
-        close(browser->sockfd);
-        exit(0);
+    browser->servaddr.sin_family = AF_INET; 
+
+    if (browser->use_proxy) {
+        browser->servaddr.sin_addr.s_addr = inet_addr(browser->proxy_ip);
+        browser->servaddr.sin_port = htons(browser->proxy_port);
+    } else {
+        browser->server = gethostbyname(browser->domain);
+        if (browser->server == NULL) {
+            printf("No such host %s\n", browser->domain);
+            close(browser->sockfd);
+            exit(1);
+        }
+        struct in_addr** addr_list = (struct in_addr**) browser->server->h_addr_list;
+        browser->servaddr.sin_addr = *addr_list[0];
+        browser->servaddr.sin_port = htons(PORT); 
     }
 
-    struct in_addr** addr_list = (struct in_addr**) browser->server->h_addr_list;
-    char* server_ip = inet_ntoa(*addr_list[0]); 
-
-    browser->servaddr.sin_family = AF_INET; 
-    browser->servaddr.sin_addr.s_addr = inet_addr((browser->use_proxy)? browser->proxy_ip : server_ip); 
-    browser->servaddr.sin_port = htons((browser->use_proxy)? browser->proxy_port : PORT); 
-
     if (connect(browser->sockfd, (struct sockaddr*)&(browser->servaddr), sizeof(browser->servaddr)) != 0) { 
-        printf("Connection with the server failed: %s\n", strerror(errno)); 
+        printf("Connection with server failed: %s\n", strerror(errno)); 
         exit(0); 
     } else {
         printf("Connected to server\n"); 
@@ -250,13 +253,24 @@ void connect_server(Browser* browser) {
  */
 void request(Browser* browser){
     char request[4096];
-    snprintf(request, sizeof(request),
-        "GET %s HTTP/1.1\r\n"
-        "Host: %s \r\n"
-        "User-Agent: MyOwnBrowser 1.0\r\n"
-        "Connection: close\r\n"
-        "\r\n", 
-        browser->path, browser->domain);
+    
+    if (browser->use_proxy) {
+        snprintf(request, sizeof(request),
+            "GET http://%s%s HTTP/1.1\r\n"
+            "Host: %s \r\n"
+            "User-Agent: MyOwnBrowser 1.0\r\n"
+            "Connection: close\r\n"
+            "\r\n", 
+            browser->domain, browser->path, browser->domain);
+    } else {
+        snprintf(request, sizeof(request),
+            "GET %s HTTP/1.1\r\n"
+            "Host: %s \r\n"
+            "User-Agent: MyOwnBrowser 1.0\r\n"
+            "Connection: close\r\n"
+            "\r\n", 
+            browser->path, browser->domain);
+    }
 
     if (write(browser->sockfd, request, strlen(request)) < 0) {
         printf("Cannot send: %s\n",strerror(errno));
@@ -270,7 +284,6 @@ void request(Browser* browser){
  */
 void recieve(Browser* browser) {
     int n;
-    int total_read = 0;
     int size = 4096;
     int write_index = 0;
 
