@@ -21,7 +21,7 @@
 #define MAXLINKLEN 2048
 #define MAXLINE 512
 #define MAXDOMAINLEN 256
-#define MAXCACHE 50
+#define MAXCACHE 2
 #define PORT 80
 
 #define MEMCHECK(X) if (X == NULL) { perror("Memory failure\n"); exit(0); }
@@ -52,7 +52,7 @@ int parse_get_req(Proxy* proxy);
 void open_host_socket(Proxy* proxy);
 void connect_to_host(Proxy* proxy);
 void request_to_host(Proxy* proxy);
-void recieve_from_host(Proxy* proxy);
+void recieve_from_host(Proxy* proxy, int cfd);
 void cache_update(char* cache_file, Proxy* proxy);
 
 int main() {
@@ -99,8 +99,8 @@ void recieve_requests(Proxy* proxy) {
     int n;
     int len = sizeof(proxy->client_addr);
     while (1) {
-        int fd = accept(proxy->clientfd, (struct sockaddr*) &(proxy->client_addr), (socklen_t*) &len);
-        if (fd < 0) {
+        int cfd = accept(proxy->clientfd, (struct sockaddr*) &(proxy->client_addr), (socklen_t*) &len);
+        if (cfd < 0) {
             printf("Accept failed\n");
             exit(1);        
         }
@@ -108,7 +108,7 @@ void recieve_requests(Proxy* proxy) {
         printf("Client connected\n");
 
         memset(proxy->req_buffer, 0, sizeof(buffer));        
-        n = recv(fd, proxy->req_buffer, MAXGETLEN, 0);
+        n = recv(cfd, proxy->req_buffer, MAXGETLEN, 0);
         proxy->req_buffer[n] = '\0';
         
         if (n > 0) {
@@ -116,13 +116,17 @@ void recieve_requests(Proxy* proxy) {
         }
 
         parse_get_req(proxy);
-        open_host_socket(proxy);
-        connect_to_host(proxy);
-        request_to_host(proxy);
-        recieve_from_host(proxy);
-           
-        printf("not reaching here\n");
-        close(fd);
+
+        //if (cache_hit()) {
+        //    send_cached(proxy);
+        //} else {
+            open_host_socket(proxy);
+            connect_to_host(proxy);
+            request_to_host(proxy);
+            recieve_from_host(proxy, cfd);
+        //}
+
+        close(cfd);
     } 
 }
 
@@ -223,10 +227,7 @@ void request_to_host(Proxy* proxy){
 /*
  * Recives HTTP response from host and writes it to file.
  */
-void recieve_from_host(Proxy* proxy) { 
-    char buffer[MAXLINE];
-    int n;
-
+void recieve_from_host(Proxy* proxy, int cfd) { 
     char safe_path[MAXLINKLEN];
     strncpy(safe_path, proxy->path, MAXLINKLEN);
     for (int i = 0; safe_path[i]; i++) {
@@ -237,26 +238,31 @@ void recieve_from_host(Proxy* proxy) {
             safe_path[i] = '_';
         }
     }
-
-    int fd;
+    
     int max_len = MAXDOMAINLEN + MAXLINKLEN + strlen(".cache/_") + 1;
     char cache_file[max_len];
-    while ((n = read(proxy->hostfd, buffer, MAXLINE - 1)) > 0) {
-        buffer[n] = '\0';
+    snprintf(cache_file, max_len, "./cache/%s%s", proxy->domain, safe_path);
         
-        snprintf(cache_file, max_len, "./cache/%s%s", proxy->domain, safe_path);
-        
-        fd = open(cache_file, O_WRONLY | O_APPEND | O_CREAT, 0700);
-        if (fd < 0){
-            printf("Could not create cache file\nEnsure /cache directory exists\n");
-            return;
-        }
-
-        printf("%s\n", buffer);
-        write(fd, buffer, n);
+    int fd = open(cache_file, O_WRONLY | O_APPEND | O_CREAT, 0700);
+    if (fd < 0){
+        printf("Could not create cache file\nEnsure /cache directory exists\n");
         close(fd);
+        return;
     }
 
+    int n;
+    char buffer[MAXLINE];
+    while ((n = read(proxy->hostfd, buffer, MAXLINE - 1)) > 0) {
+        buffer[n] = '\0';
+        write(fd, buffer, n);
+
+        if (send(cfd, buffer, n, 0) < 0) {
+            printf("Failed to send to client\n");
+            break;
+        }
+    }
+
+    close(fd);
     cache_update(cache_file, proxy);
 
     if (n < 0) {

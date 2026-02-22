@@ -73,7 +73,6 @@ int main(int argc, char* argv[]){
 
     browser->use_proxy = 0;
     if (argc == 3) {
-        printf("hi\n");
 	    browser->use_proxy = 1;
         browser->proxy_ip = argv[1];
         browser->proxy_port = atoi(argv[2]);
@@ -134,7 +133,7 @@ int main(int argc, char* argv[]){
  * Executes functions to display a brand new page.
  */
 void new_page(Browser* browser) {
-    //system("clear");
+    system("clear");
     get_url(browser);
     parse_url(browser);
     open_socket(browser);
@@ -149,7 +148,7 @@ void new_page(Browser* browser) {
  * Refreshes page by re-creating socket and re-executing functions.
  */
 void refresh_page(Browser* browser) {
-    //system("clear");
+    system("clear");
     close(browser->sockfd);
     open_socket(browser);
     connect_server(browser);
