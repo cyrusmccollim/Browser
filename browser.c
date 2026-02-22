@@ -36,7 +36,7 @@ typedef struct Browser {
     char** history; // history of visited pages
     int history_index; // index of user position in history
      
-    int use_proxy;
+    int use_proxy; // boolean
     int proxy_port; 
     char* proxy_ip;
 } Browser;
