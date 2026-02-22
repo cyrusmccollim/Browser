@@ -54,8 +54,10 @@ void connect_to_host(Proxy* proxy);
 void request_to_host(Proxy* proxy);
 void recieve_from_host(Proxy* proxy, int cfd);
 void cache_update(char* cache_file, Proxy* proxy);
+void empty_cache();
 
 int main() {
+    empty_cache();
     srand(time(NULL));
     
     Proxy* proxy = calloc(1, sizeof(Proxy));
@@ -298,4 +300,8 @@ void cache_update(char* cache_file, Proxy* proxy) {
     memcpy(proxy->cache[*index], cache_file, strlen(cache_file));
     
     *index = (*index + 1) % MAXCACHE;
+}
+
+void empty_cache() { 
+    system("rm -rf ./cache/*");
 }
