@@ -15,11 +15,13 @@
 #include <string.h> 
 #include <sys/socket.h> 
 #include <time.h>
+#include <fcntl.h>
 
 #define MAXGETLEN 2048 
 #define MAXLINKLEN 2048
 #define MAXLINE 512
 #define MAXDOMAINLEN 256
+#define MAXCACHE 50
 #define PORT 80
 
 #define MEMCHECK(X) if (X == NULL) { perror("Memory failure\n"); exit(0); }
@@ -29,21 +31,29 @@ typedef struct Proxy {
     int clientfd;
     int hostfd;
 
+    int port;
+    char* ip;    
+
     char url[MAXLINKLEN]; // current page URL
     char domain[MAXDOMAINLEN]; // current domain
     char path[MAXLINKLEN]; // current path
     
     char req_buffer[MAXGETLEN]; // holds latest data recieved from client 
+    char** cache;
+    int cache_index;
 
-    int port;
-    char* ip;
-    
     struct sockaddr_in server_addr;
     struct sockaddr_in client_addr;
 } Proxy;
 
-void create_socket(Proxy* proxy);
+void open_client_socket(Proxy* proxy);
 void recieve_requests(Proxy* proxy);
+int parse_get_req(Proxy* proxy);
+void open_host_socket(Proxy* proxy);
+void connect_to_host(Proxy* proxy);
+void request_to_host(Proxy* proxy);
+void recieve_from_host(Proxy* proxy);
+void cache_update(char* cache_file, Proxy* proxy);
 
 int main() {
     srand(time(NULL));
@@ -52,7 +62,7 @@ int main() {
     proxy->port = (rand() % 3000) + 3000;   
     proxy->ip = "127.0.0.1";
     
-    create_socket(proxy);
+    open_client_socket(proxy);
     recieve_requests(proxy);
 
     close(proxy->clientfd);
@@ -102,9 +112,16 @@ void recieve_requests(Proxy* proxy) {
         proxy->req_buffer[n] = '\0';
         
         if (n > 0) {
-            printf("Handling:\n%s", proxy->req_buffer);    
+            printf("Recieved:\n%s", proxy->req_buffer);    
         }
 
+        parse_get_req(proxy);
+        open_host_socket(proxy);
+        connect_to_host(proxy);
+        request_to_host(proxy);
+        recieve_from_host(proxy);
+           
+        printf("not reaching here\n");
         close(fd);
     } 
 }
@@ -183,9 +200,9 @@ void connect_to_host(Proxy* proxy) {
 }
 
 /*
- * Sends GET request to server.
+ * Sends GET request to host server.
  */
-void request(Proxy* proxy){
+void request_to_host(Proxy* proxy){
     char request[4096];
     
     snprintf(request, sizeof(request),
@@ -209,17 +226,70 @@ void request(Proxy* proxy){
 void recieve_from_host(Proxy* proxy) { 
     char buffer[MAXLINE];
     int n;
-    int size = 4096;
-    int write_index = 0;
 
+    char safe_path[MAXLINKLEN];
+    strncpy(safe_path, proxy->path, MAXLINKLEN);
+    for (int i = 0; safe_path[i]; i++) {
+        if (safe_path[i] == ' ' || safe_path[i] == '\r' || safe_path[i] == '\n') {
+            safe_path[i] = '\0';
+            break; 
+        } else if (safe_path[i] == '/') {
+            safe_path[i] = '_';
+        }
+    }
+
+    int fd;
+    int max_len = MAXDOMAINLEN + MAXLINKLEN + strlen(".cache/_") + 1;
+    char cache_file[max_len];
     while ((n = read(proxy->hostfd, buffer, MAXLINE - 1)) > 0) {
         buffer[n] = '\0';
+        
+        snprintf(cache_file, max_len, "./cache/%s%s", proxy->domain, safe_path);
+        
+        fd = open(cache_file, O_WRONLY | O_APPEND | O_CREAT, 0700);
+        if (fd < 0){
+            printf("Could not create cache file\nEnsure /cache directory exists\n");
+            return;
+        }
 
-        //(proxy->page_data + write_index, buffer, n);
-        //write_index += n;
+        printf("%s\n", buffer);
+        write(fd, buffer, n);
+        close(fd);
     }
+
+    cache_update(cache_file, proxy);
 
     if (n < 0) {
         printf("Failed to read from socket: %s\n", strerror(errno));
     }
+}
+
+/*
+ * Adds a new file to the cache. Uses FIFO replacement.
+ *
+ * @param cache_file the name of the file to add
+ */
+void cache_update(char* cache_file, Proxy* proxy) {
+    int* index = &(proxy->cache_index);
+
+    if (proxy->cache == NULL){
+        proxy->cache = calloc(MAXCACHE, sizeof(char*));
+        *index = 0;
+        for (int i = 0; i < MAXCACHE; i++) {
+            proxy->cache[i] = NULL;
+        }
+    } 
+    
+    if (proxy->cache[*index] != NULL) {
+        remove(proxy->cache[*index]); // delete file at next cache position (oldest)
+        free(proxy->cache[*index]);
+    }
+
+    proxy->cache[*index] = malloc(MAXLINKLEN * sizeof(char));
+    MEMCHECK(proxy->cache[*index]);
+
+    memset(proxy->cache[*index], '\0', MAXLINKLEN);
+    memcpy(proxy->cache[*index], cache_file, strlen(cache_file));
+    
+    *index = (*index + 1) % MAXCACHE;
 }
