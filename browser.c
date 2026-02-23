@@ -349,7 +349,15 @@ void parse_page_links(Browser* browser) {
  * Prints header or text-data from HTTP response, depending on availability.
  */
 void print(Browser* browser) {
-    char* body_start = browser->page_data; 
+    if (strstr(browser->page_data, " 200 ") == NULL) {
+        char* eol = strstr(browser->page_data, "\r\n");
+		if (eol) *eol = '\0';
+    	printf("-------------------- %s --------------------\n\n%s\n-------------------- %s --------------------\n\n", browser->url, browser->page_data, browser->url);
+		if (eol) *eol = '\r';
+        return;
+    } 
+
+	char* body_start = browser->page_data; 
     char* header_end = strstr(browser->page_data, "\r\n\r\n");
     if (strstr(browser->page_data, "Content-Type: text") != NULL && header_end != NULL) {
         body_start = header_end + 4;

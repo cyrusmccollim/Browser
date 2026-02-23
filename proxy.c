@@ -174,8 +174,14 @@ int parse_url(Proxy* proxy, char* get_req, char* domain, char* path, char* resou
     } 
     
 	snprintf(resource_name, MAXFILENAME, 
-            "./cache/%s_%s", domain, path + 1);
-     
+            "./cache/%s%s", domain, path);
+
+	for (int i = strlen("./cache/"); resource_name[i] != '\0'; i++) {
+        if (resource_name[i] == '/') {
+            resource_name[i] = '_';
+        }
+    }
+	     
     return 0;
 }
 
