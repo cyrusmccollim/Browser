@@ -101,16 +101,12 @@ void recieve_requests(Proxy* proxy) {
             continue;        
 		}
 		
-		printf("\nNew request\nClient IP: %s, Port: %d\n", inet_ntoa(client_addr.sin_addr), ntohs(client_addr.sin_port));
+		printf("\nClient IP: %s, Port: %d\n", inet_ntoa(client_addr.sin_addr), ntohs(client_addr.sin_port));
 
         memset(buffer, 0, sizeof(buffer));        
         int n = recv(clientfd, buffer, MAXGETLEN, 0);
         buffer[n] = '\0';
         
-        if (n > 0) {
-            printf("\n----- RECIEVED -----\n%s", buffer);    
-        }
-		
 		if (validate_req(buffer, clientfd) == FAIL) {
 			send_status(400, clientfd); 
             close(clientfd);
