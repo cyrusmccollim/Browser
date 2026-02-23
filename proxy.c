@@ -120,6 +120,8 @@ void recieve_requests(Proxy* proxy) {
             close(clientfd);
             continue;
         }
+        
+        printf("Requested URL: %s%s\n", domain, path);
 
         if (use_cache(proxy, resource_name, clientfd) == SUCCESS) {
             printf("Cache hit on %s\n", resource_name);
