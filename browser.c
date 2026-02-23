@@ -1,8 +1,8 @@
 /* browser.c
  * Cyrus McCollim
  * A simple HTTP browser.
- * Input: URLs
- * Output: Header or Text-Data from HTTP Get
+ * Input: Proxy IP & Port (opt), URLs
+ * Output: Status, Header or Text-Data from HTTP Get
  */
 
 #include <string.h>
