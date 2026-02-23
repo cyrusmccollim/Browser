@@ -58,7 +58,7 @@ void cache_update(Proxy* proxy, char* resource_name);
 void delete_cache();
 
 /* 
- * Entry to program.
+ * Entry to the program. Outputs Port/IP. Wipes the cache and starts the loop.
  */
 int main() {
     delete_cache();
@@ -74,8 +74,10 @@ int main() {
     close(proxy->listenfd);
 }
 
-/*
- * The main loop for listening to requests and handling them.
+/* 
+ * Main loop that just waits for connections and handles the request.
+ *
+ * @param proxy the main struct
  */
 void recieve_requests(Proxy* proxy) {
    	printf("Proxy IP: %s, Port: %d\nWaiting\n", proxy->ip, proxy->port);
@@ -139,11 +141,11 @@ void recieve_requests(Proxy* proxy) {
     } 
 }
 
-/*
- * Sends an HTTP error.
+/* 
+ * Sends back an error message.
  *
- * @param code the status code
- * @param clientfd where to send
+ * @param code the status code like 400 or 504
+ * @param clientfd where to send the error
  */
 void send_status(int code, int clientfd){
     char* msg;
@@ -167,10 +169,12 @@ void send_status(int code, int clientfd){
     } 
 }
 
-/*
- * Parses data from client and handles an invalid HTTP/1.1 GET request.
+/* 
+ * Makes sure the browser is actually sending a GET request and using HTTP 1.1.
  *
- * @return SUCCESS is valid, FAIL otherwise
+ * @param buffer the raw request from the browser
+ * @param clientfd the socket for the browser
+ * @return SUCCESS if it is valid, FAIL if not
  */
 int validate_req(char* buffer, int clientfd) {
 	char method[16];
@@ -185,10 +189,11 @@ int validate_req(char* buffer, int clientfd) {
 	return SUCCESS;	
 }
 
-/*
- * Open socket for communication with client.
+/* 
+ * Sets up the proxy's own port.
  *
- * @return SUCCESS if successful, FAIL otherwise
+ * @param proxy the main struct
+ * @return SUCCESS if the socket opened and bound, FAIL otherwise
  */
 int open_listen_socket(Proxy* proxy){ 
     proxy->listenfd = socket(AF_INET, SOCK_STREAM, 0); 
@@ -212,11 +217,15 @@ int open_listen_socket(Proxy* proxy){
 	return SUCCESS; 
 }
 
-/*
- * Seperates the domain and path sections of the URL in the GET request.
- * Updates resource_name based on that domain and path.
- * 
- * @return SUCCESS if success, FAIL otherwise
+/* 
+ * Breaks the URL into the host and path and makes filename for the cache.
+ *
+ * @param proxy the main struct
+ * @param get_req the raw request string
+ * @param domain where to store the host name
+ * @param path where to store the url path
+ * @param resource_name the final filename for the cache
+ * @return SUCCESS if parsed okay, FAIL if missing info
  */
 int parse_url(Proxy* proxy, char* get_req, char* domain, char* path, char* resource_name){
     memset(domain, 0, MAXDOMAINLEN);
@@ -250,10 +259,11 @@ int parse_url(Proxy* proxy, char* get_req, char* domain, char* path, char* resou
     return SUCCESS;
 }
 
-/*
- * Attempts to create a socket for communication with host.
+/* 
+ * Opens up a socket for communication with host.
  *
- * @return SUCCESS if successful, FAIL otherwise
+ * @param proxy the main struct
+ * @return SUCCESS if the socket is ready, FAIL if not
  */
 int open_host_socket(Proxy* proxy) {
     proxy->hostfd = socket(AF_INET, SOCK_STREAM, 0); 
@@ -271,7 +281,9 @@ int open_host_socket(Proxy* proxy) {
 /* 
  * Attempts to connect to the host server.
  *
- * @return SUCCESS if successful, FAIL otherwise
+ * @param proxy the main struct
+ * @param domain the website address to connect to
+ * @return SUCCESS if it connected, FAIL if the host is down or not found
  */
 int connect_to_host(Proxy* proxy, char* domain) {
     struct sockaddr_in servaddr; 
@@ -298,10 +310,13 @@ int connect_to_host(Proxy* proxy, char* domain) {
 	return SUCCESS;
 }
 
-/*
- * Sends GET request to host server.
+/* 
+ * Sends GET request to the host website.
  *
- * @return SUCCESS if successful, FAIL otherwise
+ * @param proxy the main struct
+ * @param domain the host name for the header
+ * @param path the specific page path
+ * @return SUCCESS if sent, FAIL if could not write to socket
  */
 int request_from_host(Proxy* proxy, char* domain, char* path){
     char request[4096];
@@ -323,10 +338,13 @@ int request_from_host(Proxy* proxy, char* domain, char* path){
 	return SUCCESS;
 }
 
-/*
- * Recives HTTP response from host and writes it to file.
+/* 
+ * Grabs the data from the host, saves to a file, and sends to client.
  *
- * @return SUCCESS if successful, FAIL otherwise
+ * @param proxy the main struct
+ * @param resource_name the filename to save the data in
+ * @param clientfd the browser's socket
+ * @return SUCCESS if no problems, FAIL otherwise
  */
 int get_from_host(Proxy* proxy, char* resource_name, int clientfd) {  
     int fd = open(resource_name, O_WRONLY | O_APPEND | O_CREAT, 0700);
@@ -362,10 +380,15 @@ int get_from_host(Proxy* proxy, char* resource_name, int clientfd) {
 	return SUCCESS;
 }
 
-/*
- * Try to contact host server if there is a cache miss.
+/* 
+ * Call all the host-related functions.
  *
- * @return SUCCESS if successful, FAIL otherwise
+ * @param proxy the main struct
+ * @param resource_name the cache filename
+ * @param domain the host name
+ * @param path the page path
+ * @param clientfd the browser's socket
+ * @return SUCCESS if everything worked, FAIL if any part broke
  */
 int contact_host(Proxy* proxy, char* resource_name, char* domain, char* path, int clientfd) {
 	if (open_host_socket(proxy) || connect_to_host(proxy, domain) || request_from_host(proxy, domain, path) || get_from_host(proxy, resource_name, clientfd)) { 
@@ -375,10 +398,13 @@ int contact_host(Proxy* proxy, char* resource_name, char* domain, char* path, in
 	return SUCCESS;
 }
 
-/*
- * Attempt to read from cache file and send to client.
+/* 
+ * Tries to find the file in the cache folder and send it.
  *
- * @return SUCCESS if cache hit and successful, FAIL otherwise
+ * @param proxy the main struct
+ * @param resource_name the file to look for
+ * @param clientfd the browser's socket
+ * @return SUCCESS if hit, FAIL if miss
  */
 int use_cache(Proxy* proxy, char* resource_name, int clientfd) {
     int fd = open(resource_name, O_RDONLY);
@@ -399,8 +425,11 @@ int use_cache(Proxy* proxy, char* resource_name, int clientfd) {
     return SUCCESS;
 }
 
-/*
- * Adds a new file to the cache. Uses FIFO replacement.
+/* 
+ * Adds a filename to the cache list and deletes the oldest file if full.
+ *
+ * @param proxy the main struct
+ * @param resource_name the name of the file to add
  */
 void cache_update(Proxy* proxy, char* resource_name) {
     int* index = &(proxy->cache_index);
