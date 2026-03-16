@@ -1,19 +1,21 @@
-C=gcc
+CC=gcc
 FLAG=-Wall
 
-all: browser proxy
 
-browser: browser.o
-	$(CC) $(FLAG) browser.o -o browser
+all: server client
 
-browser.o: browser.c
-	$(CC) $(FLAG) -c browser.c 
+server: server.o
+	$(CC) $(FLAG) server.o -o server
 
-proxy: proxy.o
-	$(CC) $(FLAG) proxy.o -o proxy 
+server.o: server.c
+	$(CC) $(FLAG) -c server.c 
 
-proxy.o: proxy.c
-	$(CC) $(FLAG) -c proxy.c
+client: client.o
+	$(CC) $(FLAG) client.o -o client
+
+client.o: client.c
+	$(CC) $(FLAG) -c client.c
+
 
 clean:
-	rm -f *.o browser proxy
+	rm -f *.o server client
