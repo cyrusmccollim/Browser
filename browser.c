@@ -250,8 +250,9 @@ void connect_server(Browser* browser) {
  */
 void request(Browser* browser){
     char request[4096];
-    
-    if (browser->use_proxy) {
+
+	/* FEEDBACK FROM PROF TO ADDRESS - SHOULD SEND SAME GET REQ INSTEAD OF 2*/
+	if (browser->use_proxy) {
         snprintf(request, sizeof(request),
             "GET http://%s%s HTTP/1.1\r\n"
             "Host: %s \r\n"
