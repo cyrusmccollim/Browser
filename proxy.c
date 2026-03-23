@@ -22,7 +22,8 @@
 #define MAXLINKLEN 2048
 #define MAXDOMAINLEN 256
 #define MAXFILENAME 4096
-#define MAXCACHE 1024
+/* FEEDBACK FROM PROF - INCREASE CACHE SIZE DYNAMICALLY */
+#define MAXCACHE 1024 
 #define PORT 80
 
 #define FAIL 1
@@ -66,7 +67,7 @@ int main() {
     
     Proxy* proxy = calloc(1, sizeof(Proxy));
     proxy->port = (rand() % 3000) + 3000;   
-    proxy->ip = "127.0.0.1";
+    proxy->ip = "127.0.0.1"; /* FEEDBACK FROM PROF - FIND AND USE REAL IP INSTEAD */
     
 	open_listen_socket(proxy);
     recieve_requests(proxy);
@@ -316,7 +317,8 @@ int connect_to_host(Proxy* proxy, char* domain) {
  */
 int request_from_host(Proxy* proxy, char* domain, char* path){
     char request[4096];
-    
+
+	/* FEEDBACK FROM PROF - SEND SAME REQ THAT CLIENT WANTS INSTEAD OF REWRITING */
     snprintf(request, sizeof(request),
             "GET %s HTTP/1.1\r\n"
             "Host: %s \r\n"
