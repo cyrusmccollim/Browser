@@ -16,14 +16,13 @@
 #include <sys/socket.h> 
 #include <time.h>
 #include <fcntl.h>
+#include <pthread.h>
 
 #define MAXLINE 512
 #define MAXGETLEN 4096 
 #define MAXLINKLEN 2048
 #define MAXDOMAINLEN 256
 #define MAXFILENAME 4096
-/* FEEDBACK FROM PROF - INCREASE CACHE SIZE DYNAMICALLY */
-#define MAXCACHE 1024 
 #define PORT 80
 
 #define FAIL 1
@@ -38,8 +37,13 @@ typedef struct Proxy {
     char** cache; // list of file names in cache
     int cache_index; // next index for cache add
 	int listenfd;
-    int hostfd;
+    int MAXCACHE;
 } Proxy;
+
+typedef struct ThreadArgs {
+    int clientfd;
+    Proxy* proxy;
+} ThreadArgs;
 
 void recieve_requests(Proxy* proxy);
 int validate_req(char* req, int clientfd);
@@ -48,11 +52,11 @@ void send_status(int code, int clientfd);
 int open_listen_socket(Proxy* proxy);
 int parse_url(Proxy* proxy, char* get_req, char* domain, char* path, char* resource_name);
 
-int open_host_socket(Proxy* proxy);
-int connect_to_host(Proxy* proxy, char* domain);
-int request_from_host(Proxy* proxy, char* domain, char* path);
-int contact_host(Proxy* proxy, char* resource_name, char* domain, char* path, int clientfd);
-int get_from_host(Proxy* proxy, char* resource_name, int clientfd);
+int get_host_socket(int* hostfd);
+int connect_to_host(Proxy* proxy, int hostfd, char* domain);
+int request_from_host(Proxy* proxy, int hostfd, char* buffer);
+int contact_host(Proxy* proxy, char* resource_name, char* domain, char* path, int hostfd, int clientfd, char* buffer);
+int get_from_host(Proxy* proxy, char* resource_name, int hostfd, int clientfd);
 
 int use_cache(Proxy* proxy, char* resource_name, int clientfd);
 void cache_update(Proxy* proxy, char* resource_name);
@@ -67,12 +71,68 @@ int main() {
     
     Proxy* proxy = calloc(1, sizeof(Proxy));
     proxy->port = (rand() % 3000) + 3000;   
-    proxy->ip = "127.0.0.1"; /* FEEDBACK FROM PROF - FIND AND USE REAL IP INSTEAD */
     
-	open_listen_socket(proxy);
+	char hostname[256];
+	struct hostent* host_entry;
+	gethostname(hostname, sizeof(hostname));
+	host_entry = gethostbyname(hostname);
+	proxy->ip = inet_ntoa(*((struct in_addr*) host_entry->h_addr_list[0]));
+
+    open_listen_socket(proxy);
     recieve_requests(proxy);
 
     close(proxy->listenfd);
+}
+
+void thread(void* args) {
+    ThreadArgs* T = (ThreadArgs*) args;
+    int clientfd = T->clientfd;
+    int hostfd; 
+    
+    if (get_host_socket(&hostfd) == FAIL) {
+        return;
+    }
+    
+    Proxy* proxy = T->proxy;   
+
+    char buffer[MAXGETLEN];
+    char domain[MAXDOMAINLEN];
+    char path[MAXLINKLEN];
+    char resource_name[MAXFILENAME]; // current file name, format: <domain>_<path>
+    
+    memset(buffer, 0, sizeof(buffer));        
+    int n = recv(clientfd, buffer, MAXGETLEN, 0);
+    buffer[n] = '\0';
+
+    printf("DEBUG: Received Request:\n---\n%s\n---\n", buffer);
+    
+    if (validate_req(buffer, clientfd) == FAIL) {
+        send_status(400, clientfd); 
+        close(clientfd);
+        return;		
+    }
+
+    if (parse_url(proxy, buffer, domain, path, resource_name) == FAIL) {
+        send_status(400, clientfd);
+        close(clientfd);
+        return;
+    }
+    
+    printf("Requested URL: %s%s\n", domain, path);
+
+    if (use_cache(proxy, resource_name, clientfd) == SUCCESS) {
+        printf("Cache hit on %s\n", resource_name);
+    } else {
+        printf("Cache miss of %s\n", resource_name); 
+        if (contact_host(proxy, resource_name, domain, path, hostfd, clientfd, buffer) == FAIL) {
+            send_status(504, clientfd);
+            close(clientfd);
+            return;
+        }	
+    }
+
+    printf("Data sent\n");
+    close(clientfd);
 }
 
 /* 
@@ -88,54 +148,25 @@ void recieve_requests(Proxy* proxy) {
         return;
     }
 
-	char buffer[MAXGETLEN];
-    char domain[MAXDOMAINLEN];
-    char path[MAXLINKLEN];
-    char resource_name[MAXFILENAME]; // current file name, format: <domain>_<path>
-    
 	while (1) {
-		struct sockaddr_in client_addr;
-		socklen_t client_len = sizeof(client_addr);
-		int clientfd = accept(proxy->listenfd, (struct sockaddr*) &client_addr, &client_len);
-		if (clientfd < 0) {
+        struct sockaddr_in client_addr;
+        socklen_t client_len = sizeof(client_addr);
+        int clientfd = accept(proxy->listenfd, (struct sockaddr*) &client_addr, &client_len);
+        if (clientfd < 0) {
             printf("Client connection failed\n");
-            continue;        
-		}
-		
-		printf("\nClient IP: %s, Port: %d\n", inet_ntoa(client_addr.sin_addr), ntohs(client_addr.sin_port));
+            return;        
+        }   
 
-        memset(buffer, 0, sizeof(buffer));        
-        int n = recv(clientfd, buffer, MAXGETLEN, 0);
-        buffer[n] = '\0';
+        pthread_t t;
+        ThreadArgs* args = malloc(sizeof(ThreadArgs));
+        args->clientfd = clientfd;
+        args->proxy = proxy;
+	    pthread_create(&t, NULL, (void*) thread, args);	
         
-		if (validate_req(buffer, clientfd) == FAIL) {
-			send_status(400, clientfd); 
-            close(clientfd);
-			continue;		
-		}
-
-        if (parse_url(proxy, buffer, domain, path, resource_name) == FAIL) {
-            send_status(400, clientfd);
-            close(clientfd);
-            continue;
-        }
-        
-        printf("Requested URL: %s%s\n", domain, path);
-
-        if (use_cache(proxy, resource_name, clientfd) == SUCCESS) {
-            printf("Cache hit on %s\n", resource_name);
-        } else {
-            printf("Cache miss of %s\n", resource_name); 
-			if (contact_host(proxy, resource_name, domain, path, clientfd) == FAIL) {
-        		send_status(504, clientfd);
-                close(clientfd);
-				continue;
-			}	
-        }
-
-		printf("Data sent\n");
-        close(clientfd);
-    } 
+        printf("\nThread spawned:\nClient IP: %s, Port: %d\n", 
+            inet_ntoa(client_addr.sin_addr), 
+            ntohs(client_addr.sin_port));
+     } 
 }
 
 /* 
@@ -203,7 +234,7 @@ int open_listen_socket(Proxy* proxy){
 	
 	struct sockaddr_in host_addr;
     host_addr.sin_family = AF_INET; 
-    host_addr.sin_addr.s_addr = inet_addr(proxy->ip);
+    host_addr.sin_addr.s_addr = INADDR_ANY;
     host_addr.sin_port = htons(proxy->port);
     
     if (bind(proxy->listenfd, (struct sockaddr*) &host_addr, sizeof(host_addr)) < 0) {
@@ -262,13 +293,14 @@ int parse_url(Proxy* proxy, char* get_req, char* domain, char* path, char* resou
  * @param proxy the main struct
  * @return SUCCESS if the socket is ready, FAIL if not
  */
-int open_host_socket(Proxy* proxy) {
-    proxy->hostfd = socket(AF_INET, SOCK_STREAM, 0); 
+int get_host_socket(int* hostfd) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0); 
     
-    if (proxy->hostfd == -1) { 
+    if (fd < 0) { 
         printf("Socket creation failed: %s\n", strerror(errno)); 
         return FAIL; 
     } else {
+        *hostfd = fd;
         printf("Socket successfully created\n"); 
     }
 
@@ -282,7 +314,7 @@ int open_host_socket(Proxy* proxy) {
  * @param domain the website address to connect to
  * @return SUCCESS if it connected, FAIL if the host is down or not found
  */
-int connect_to_host(Proxy* proxy, char* domain) {
+int connect_to_host(Proxy* proxy, int hostfd, char* domain) {
     struct sockaddr_in servaddr; 
     bzero(&servaddr, sizeof(servaddr)); 
     servaddr.sin_family = AF_INET; 
@@ -290,14 +322,14 @@ int connect_to_host(Proxy* proxy, char* domain) {
     struct hostent* server = gethostbyname(domain);
     if (server == NULL) {
         printf("No such host %s\n", domain);
-        close(proxy->hostfd);
+        close(hostfd);
         return FAIL;
     }
     struct in_addr** addr_list = (struct in_addr**) server->h_addr_list;
     servaddr.sin_addr = *addr_list[0];
     servaddr.sin_port = htons(PORT); 
 
-    if (connect(proxy->hostfd, (struct sockaddr*) &servaddr, sizeof(servaddr)) != 0) { 
+    if (connect(hostfd, (struct sockaddr*) &servaddr, sizeof(servaddr)) != 0) { 
         printf("Connection with host server failed: %s\n", strerror(errno)); 
         return FAIL; 
     } else {
@@ -315,21 +347,10 @@ int connect_to_host(Proxy* proxy, char* domain) {
  * @param path the specific page path
  * @return SUCCESS if sent, FAIL if could not write to socket
  */
-int request_from_host(Proxy* proxy, char* domain, char* path){
-    char request[4096];
-
-	/* FEEDBACK FROM PROF - SEND SAME REQ THAT CLIENT WANTS INSTEAD OF REWRITING */
-    snprintf(request, sizeof(request),
-            "GET %s HTTP/1.1\r\n"
-            "Host: %s \r\n"
-            "User-Agent: MyOwnBrowser 1.0\r\n"
-            "Connection: close\r\n"
-            "\r\n", 
-            path, domain);
-
-    if (write(proxy->hostfd, request, strlen(request)) < 0) {
+int request_from_host(Proxy* proxy, int hostfd, char* buffer){
+    if (write(hostfd, buffer, strlen(buffer)) < 0) {
         printf("Cannot send: %s\n", strerror(errno));
-        close(proxy->hostfd);
+        close(hostfd);
         return FAIL;
     }
 
@@ -344,7 +365,7 @@ int request_from_host(Proxy* proxy, char* domain, char* path){
  * @param clientfd the browser's socket
  * @return SUCCESS if no problems, FAIL otherwise
  */
-int get_from_host(Proxy* proxy, char* resource_name, int clientfd) {  
+int get_from_host(Proxy* proxy, char* resource_name, int hostfd, int clientfd) {  
     int fd = open(resource_name, O_WRONLY | O_APPEND | O_CREAT, 0700);
     if (fd < 0){
         printf("Could not create cache file\nEnsure /cache directory exists\n");
@@ -354,19 +375,19 @@ int get_from_host(Proxy* proxy, char* resource_name, int clientfd) {
 
     int n;
     char buffer[MAXLINE];
-    while ((n = read(proxy->hostfd, buffer, MAXLINE - 1)) > 0) {
+    while ((n = read(hostfd, buffer, MAXLINE - 1)) > 0) {
         buffer[n] = '\0';
         write(fd, buffer, n);
 
         if (send(clientfd, buffer, n, 0) < 0) {
             printf("Failed to send to client\n");
-    		close(proxy->hostfd);
+    		close(hostfd);
             close(fd);
             return FAIL;
         }
     }
 
-    close(proxy->hostfd);
+    close(hostfd);
     close(fd);
 
     if (n < 0) {
@@ -388,8 +409,8 @@ int get_from_host(Proxy* proxy, char* resource_name, int clientfd) {
  * @param clientfd the browser's socket
  * @return SUCCESS if everything worked, FAIL if any part broke
  */
-int contact_host(Proxy* proxy, char* resource_name, char* domain, char* path, int clientfd) {
-	if (open_host_socket(proxy) || connect_to_host(proxy, domain) || request_from_host(proxy, domain, path) || get_from_host(proxy, resource_name, clientfd)) { 
+int contact_host(Proxy* proxy, char* resource_name, char* domain, char* path, int hostfd, int clientfd, char* buffer) {
+	if (connect_to_host(proxy, hostfd, domain) || request_from_host(proxy, hostfd, buffer) || get_from_host(proxy, resource_name, hostfd, clientfd)) { 
         return FAIL;		
 	}
 
@@ -432,28 +453,35 @@ int use_cache(Proxy* proxy, char* resource_name, int clientfd) {
 void cache_update(Proxy* proxy, char* resource_name) {
     int* index = &(proxy->cache_index);
 
-    if (proxy->cache == NULL){
-        proxy->cache = calloc(MAXCACHE, sizeof(char*));
-		MEMCHECK(proxy->cache);
+	if (proxy->cache == NULL) {
+        proxy->MAXCACHE = 1024;
+        proxy->cache = calloc(proxy->MAXCACHE, sizeof(char*));
+        MEMCHECK(proxy->cache);
         *index = 0;
-        for (int i = 0; i < MAXCACHE; i++) {
+    }
+
+    if (*index >= proxy->MAXCACHE) {
+        int old_size = proxy->MAXCACHE;
+        proxy->MAXCACHE *= 1.5; 
+        
+		char** temp = realloc(proxy->cache, proxy->MAXCACHE * sizeof(char*));
+        MEMCHECK(temp); 
+        proxy->cache = temp;
+
+        for (int i = old_size; i < proxy->MAXCACHE; i++) {
             proxy->cache[i] = NULL;
         }
-    } 
-    
+    }
+
     if (proxy->cache[*index] != NULL) {
-        remove(proxy->cache[*index]); // delete file at next cache position (oldest)
+        remove(proxy->cache[*index]);
         free(proxy->cache[*index]);
     }
 
-    proxy->cache[*index] = malloc(MAXLINKLEN * sizeof(char));
+    proxy->cache[*index] = strdup(resource_name);
     MEMCHECK(proxy->cache[*index]);
 
-    memset(proxy->cache[*index], '\0', MAXLINKLEN);
-    memcpy(proxy->cache[*index], resource_name, strlen(resource_name));
-    printf("Added %s\n", resource_name);   
- 
-    *index = (*index + 1) % MAXCACHE;
+    (*index)++;
 }
 
 /*

@@ -1,4 +1,4 @@
-C=gcc
+CC=gcc
 FLAG=-Wall
 
 all: browser proxy
