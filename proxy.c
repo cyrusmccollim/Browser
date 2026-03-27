@@ -17,6 +17,7 @@
 #include <time.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <semaphore.h>
 
 #define MAXLINE 512
 #define MAXGETLEN 4096 
@@ -24,6 +25,9 @@
 #define MAXDOMAINLEN 256
 #define MAXFILENAME 4096
 #define PORT 80
+
+#define MAX_CLIENTS 10
+#define CLIENT_TIMEOUT 30
 
 #define FAIL 1
 #define SUCCESS 0
@@ -45,12 +49,15 @@ typedef struct ThreadArgs {
     Proxy* proxy;
 } ThreadArgs;
 
+sem_t client_sem;
+
 void recieve_requests(Proxy* proxy);
 int validate_req(char* req, int clientfd);
 void send_status(int code, int clientfd);
 
 int open_listen_socket(Proxy* proxy);
 int parse_url(Proxy* proxy, char* get_req, char* domain, char* path, char* resource_name);
+int parse_status_code(char* response);
 
 int get_host_socket(int* hostfd);
 int connect_to_host(Proxy* proxy, int hostfd, char* domain);
@@ -78,61 +85,92 @@ int main() {
 	host_entry = gethostbyname(hostname);
 	proxy->ip = inet_ntoa(*((struct in_addr*) host_entry->h_addr_list[0]));
 
+    sem_init(&client_sem, 0, MAX_CLIENTS);
+
     open_listen_socket(proxy);
     recieve_requests(proxy);
 
+    sem_destroy(&client_sem);
     close(proxy->listenfd);
 }
 
+/* 
+ * Handles a single client connection. Loops to support persistent connections,
+ * processing multiple requests until the client disconnects or times out.
+ *
+ * @param args ThreadArgs containing clientfd and proxy pointer
+ */
 void thread(void* args) {
     ThreadArgs* T = (ThreadArgs*) args;
     int clientfd = T->clientfd;
-    int hostfd; 
-    
-    if (get_host_socket(&hostfd) == FAIL) {
-        return;
-    }
-    
     Proxy* proxy = T->proxy;   
+    free(T);
 
-    char buffer[MAXGETLEN];
-    char domain[MAXDOMAINLEN];
-    char path[MAXLINKLEN];
-    char resource_name[MAXFILENAME]; // current file name, format: <domain>_<path>
-    
-    memset(buffer, 0, sizeof(buffer));        
-    int n = recv(clientfd, buffer, MAXGETLEN, 0);
-    buffer[n] = '\0';
+    struct timeval tv;
+    tv.tv_sec = CLIENT_TIMEOUT;
+    tv.tv_usec = 0;
+    setsockopt(clientfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
-    printf("DEBUG: Received Request:\n---\n%s\n---\n", buffer);
-    
-    if (validate_req(buffer, clientfd) == FAIL) {
-        send_status(400, clientfd); 
-        close(clientfd);
-        return;		
+    while (1) {
+        int hostfd; 
+        char buffer[MAXGETLEN];
+        char domain[MAXDOMAINLEN];
+        char path[MAXLINKLEN];
+        char resource_name[MAXFILENAME];
+        
+        memset(buffer, 0, sizeof(buffer));        
+        int n = recv(clientfd, buffer, MAXGETLEN - 1, 0);
+
+        if (n <= 0) {
+            if (n == 0) {
+                printf("Client disconnected\n");
+            } else {
+                printf("Client timeout or recv error\n");
+            }
+            break;
+        }
+        buffer[n] = '\0';
+
+        printf("DEBUG: Received Request:\n---\n%s\n---\n", buffer);
+        
+        if (validate_req(buffer, clientfd) == FAIL) {
+            send_status(400, clientfd); 
+            break;		
+        }
+
+        if (parse_url(proxy, buffer, domain, path, resource_name) == FAIL) {
+            send_status(400, clientfd);
+            break;
+        }
+        
+        printf("Requested URL: %s%s\n", domain, path);
+
+        if (use_cache(proxy, resource_name, clientfd) == SUCCESS) {
+            printf("Cache hit on %s\n", resource_name);
+        } else {
+            printf("Cache miss of %s\n", resource_name); 
+
+            if (get_host_socket(&hostfd) == FAIL) {
+                send_status(504, clientfd);
+                break;
+            }
+
+            if (contact_host(proxy, resource_name, domain, path, hostfd, clientfd, buffer) == FAIL) {
+                send_status(504, clientfd);
+                break;
+            }	
+        }
+
+        printf("Data sent\n");
+
+        if (strstr(buffer, "Connection: close") != NULL) {
+            printf("Client requested connection close\n");
+            break;
+        }
     }
 
-    if (parse_url(proxy, buffer, domain, path, resource_name) == FAIL) {
-        send_status(400, clientfd);
-        close(clientfd);
-        return;
-    }
-    
-    printf("Requested URL: %s%s\n", domain, path);
-
-    if (use_cache(proxy, resource_name, clientfd) == SUCCESS) {
-        printf("Cache hit on %s\n", resource_name);
-    } else {
-        printf("Cache miss of %s\n", resource_name); 
-        if (contact_host(proxy, resource_name, domain, path, hostfd, clientfd, buffer) == FAIL) {
-            send_status(504, clientfd);
-            close(clientfd);
-            return;
-        }	
-    }
-
-    printf("Data sent\n");
     close(clientfd);
+    sem_post(&client_sem);
 }
 
 /* 
@@ -157,12 +195,15 @@ void recieve_requests(Proxy* proxy) {
             return;        
         }   
 
+        sem_wait(&client_sem);
+
         pthread_t t;
         ThreadArgs* args = malloc(sizeof(ThreadArgs));
         args->clientfd = clientfd;
         args->proxy = proxy;
 	    pthread_create(&t, NULL, (void*) thread, args);	
-        
+        pthread_detach(t);
+
         printf("\nThread spawned:\nClient IP: %s, Port: %d\n", 
             inet_ntoa(client_addr.sin_addr), 
             ntohs(client_addr.sin_port));
@@ -287,10 +328,24 @@ int parse_url(Proxy* proxy, char* get_req, char* domain, char* path, char* resou
     return SUCCESS;
 }
 
+/*
+ * Parses the HTTP status code from the first line of a response.
+ *
+ * @param response the beginning of the HTTP response
+ * @return the status code (e.g. 200, 404), or 0 on failure
+ */
+int parse_status_code(char* response) {
+    int code = 0;
+    if (sscanf(response, "HTTP/%*d.%*d %d", &code) == 1) {
+        return code;
+    }
+    return 0;
+}
+
 /* 
  * Opens up a socket for communication with host.
  *
- * @param proxy the main struct
+ * @param hostfd pointer to store the new file descriptor
  * @return SUCCESS if the socket is ready, FAIL if not
  */
 int get_host_socket(int* hostfd) {
@@ -311,6 +366,7 @@ int get_host_socket(int* hostfd) {
  * Attempts to connect to the host server.
  *
  * @param proxy the main struct
+ * @param hostfd the socket to the host
  * @param domain the website address to connect to
  * @return SUCCESS if it connected, FAIL if the host is down or not found
  */
@@ -343,8 +399,8 @@ int connect_to_host(Proxy* proxy, int hostfd, char* domain) {
  * Sends GET request to the host website.
  *
  * @param proxy the main struct
- * @param domain the host name for the header
- * @param path the specific page path
+ * @param hostfd the socket to the host
+ * @param buffer the raw GET request to forward
  * @return SUCCESS if sent, FAIL if could not write to socket
  */
 int request_from_host(Proxy* proxy, int hostfd, char* buffer){
@@ -358,44 +414,79 @@ int request_from_host(Proxy* proxy, int hostfd, char* buffer){
 }
 
 /* 
- * Grabs the data from the host, saves to a file, and sends to client.
+ * Grabs the data from the host, saves to a file only if 200, and sends to client.
  *
  * @param proxy the main struct
  * @param resource_name the filename to save the data in
+ * @param hostfd the host's socket
  * @param clientfd the browser's socket
  * @return SUCCESS if no problems, FAIL otherwise
  */
 int get_from_host(Proxy* proxy, char* resource_name, int hostfd, int clientfd) {  
-    int fd = open(resource_name, O_WRONLY | O_APPEND | O_CREAT, 0700);
-    if (fd < 0){
-        printf("Could not create cache file\nEnsure /cache directory exists\n");
-        close(fd);
+    int n;
+    int status_code = 0;
+    int cache_fd = -1;
+    char buffer[MAXLINE];
+
+    /* Read first chunk to get the status code */
+    n = read(hostfd, buffer, MAXLINE - 1);
+    if (n <= 0) {
+        printf("Failed to read from host: %s\n", strerror(errno));
+        close(hostfd);
+        return FAIL;
+    }
+    buffer[n] = '\0';
+
+    status_code = parse_status_code(buffer);
+
+    if (status_code == 200) {
+        cache_fd = open(resource_name, O_WRONLY | O_APPEND | O_CREAT, 0700);
+        if (cache_fd < 0) {
+            printf("Could not create cache file\nEnsure /cache directory exists\n");
+        }
+    } else {
+        printf("Non-200 response (%d), skipping cache\n", status_code);
+    }
+
+    /* Write and send the first chunk */
+    if (cache_fd >= 0) {
+        write(cache_fd, buffer, n);
+    }
+    if (send(clientfd, buffer, n, 0) < 0) {
+        printf("Failed to send to client\n");
+        close(hostfd);
+        if (cache_fd >= 0) close(cache_fd);
         return FAIL;
     }
 
-    int n;
-    char buffer[MAXLINE];
+    /* Read remaining data */
     while ((n = read(hostfd, buffer, MAXLINE - 1)) > 0) {
         buffer[n] = '\0';
-        write(fd, buffer, n);
+
+        if (cache_fd >= 0) {
+            write(cache_fd, buffer, n);
+        }
 
         if (send(clientfd, buffer, n, 0) < 0) {
             printf("Failed to send to client\n");
     		close(hostfd);
-            close(fd);
+            if (cache_fd >= 0) close(cache_fd);
             return FAIL;
         }
     }
 
     close(hostfd);
-    close(fd);
+    if (cache_fd >= 0) close(cache_fd);
 
     if (n < 0) {
         printf("Failed to read from socket: %s\n", strerror(errno));
 		return FAIL;
     }
 
-    cache_update(proxy, resource_name);
+    if (status_code == 200 && cache_fd >= 0) {
+        cache_update(proxy, resource_name);
+    }
+
 	return SUCCESS;
 }
 
@@ -406,7 +497,9 @@ int get_from_host(Proxy* proxy, char* resource_name, int hostfd, int clientfd) {
  * @param resource_name the cache filename
  * @param domain the host name
  * @param path the page path
+ * @param hostfd the host socket
  * @param clientfd the browser's socket
+ * @param buffer the original GET request
  * @return SUCCESS if everything worked, FAIL if any part broke
  */
 int contact_host(Proxy* proxy, char* resource_name, char* domain, char* path, int hostfd, int clientfd, char* buffer) {
@@ -436,6 +529,7 @@ int use_cache(Proxy* proxy, char* resource_name, int clientfd) {
     while ((n = read(fd, buffer, MAXLINE - 1)) > 0) {
         if (send(clientfd, buffer, n, 0) < 0) {
             printf("Failed to send to client\n"); 
+            close(fd);
             return FAIL;
         }
     }
