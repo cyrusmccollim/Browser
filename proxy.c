@@ -126,7 +126,7 @@ void thread(void* args) {
         memset(buffer, 0, sizeof(buffer));        
         int n = recv(clientfd, buffer, MAXGETLEN - 1, 0);
 
-        printf("\nEVENT -- IP: %s Port: %d\n", ip, port);    
+        printf("\nIP: %s Port: %d\n", ip, port);    
     
         if (n <= 0) {
             if (n == 0) {
@@ -370,7 +370,7 @@ int get_host_socket(int* hostfd) {
     int fd = socket(AF_INET, SOCK_STREAM, 0); 
 
     struct timeval tv;
-    tv.tv_sec = 10; 
+    tv.tv_sec = HOST_TIMEOUT; 
     tv.tv_usec = 0;
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof(tv));
 
