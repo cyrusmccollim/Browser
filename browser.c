@@ -14,12 +14,16 @@
 #include <stdlib.h> 
 #include <string.h> 
 #include <sys/socket.h> 
+#include <signal.h>
 
 #define MAXLINE 512 
 #define MAXLINKLEN 2048
 #define MAXHISTORY 10
 #define MAXDOMAINLEN 256
 #define PORT 80
+
+#define FAIL 0
+#define SUCCESS 1
 
 #define MEMCHECK(X) if (X == NULL) { perror("Memory failure\n"); exit(0); }
 #define INPUTCHECK(X) if (X == NULL) { perror("Input failure\n"); exit(0); }
@@ -37,23 +41,27 @@ typedef struct Browser {
     int history_index; // index of user position in history
      
     int use_proxy; // boolean
+    int connected;
     int proxy_port; 
     char* proxy_ip;
+
 } Browser;
 
 void get_url(Browser* browser);
 void parse_url(Browser* browser);
 
 void open_socket(Browser* browser);
-void connect_server(Browser* browser);
-void request(Browser* browser);
+int connect_server(Browser* browser);
+int request(Browser* browser);
 void recieve(Browser* browser);
+int get_content_length(char* response);
 
 void print(Browser* browser);
 void print_navigation(Browser* browser);
 
 void refresh_page(Browser* browser);
 void new_page(Browser* browser);
+int ensure_connection(Browser* browser);
 void parse_page_links(Browser* browser);
 
 int forward(Browser* browser);
@@ -69,7 +77,10 @@ void free_history(Browser* browser);
  * Entry to program.
  */
 int main(int argc, char* argv[]){ 
+    signal(SIGPIPE, SIG_IGN); // prevent crash if socket issue
     Browser* browser = calloc(1, sizeof(Browser));
+    browser->sockfd = -1;
+    browser->connected = 0;
 
     browser->use_proxy = 0;
     if (argc == 3) {
@@ -136,9 +147,20 @@ void new_page(Browser* browser) {
     system("clear");
     get_url(browser);
     parse_url(browser);
-    open_socket(browser);
-    connect_server(browser);
-    request(browser);
+
+    if (ensure_connection(browser) == FAIL) {
+        return;
+    }
+    
+    if (request(browser) == FAIL) {
+        browser->connected = 0; 
+        if (ensure_connection(browser) == SUCCESS) {
+            request(browser);
+        } else {
+            return;
+        }
+    }
+
     recieve(browser);
     print(browser);
     parse_page_links(browser);
@@ -149,13 +171,43 @@ void new_page(Browser* browser) {
  */
 void refresh_page(Browser* browser) {
     system("clear");
-    close(browser->sockfd);
-    open_socket(browser);
-    connect_server(browser);
+    
     request(browser);
     recieve(browser);
+        
+    if (browser->page_data == NULL || strlen(browser->page_data) == 0) {
+        printf("Reconnecting due to lost connection\n");
+        
+        close(browser->sockfd);
+        browser->sockfd = -1;
+        browser->connected = 0;
+
+        open_socket(browser);
+        connect_server(browser);
+        request(browser);
+        recieve(browser);
+    } 
+ 
     print(browser);
     parse_page_links(browser);
+}
+
+/* 
+ * Makes sure browser has connection with proxy.
+ */
+int ensure_connection(Browser* browser) {
+    if (browser->connected) {
+        return SUCCESS;
+    }
+
+    if (browser->sockfd != -1) {
+        close(browser->sockfd);
+        browser->sockfd = -1;
+    }
+
+    browser->connected = 0;
+
+    return connect_server(browser); 
 }
 
 /* 
@@ -204,7 +256,9 @@ void parse_url(Browser* browser){
  * Attempts to create a new socket.
  */
 void open_socket(Browser* browser) {
-    browser->sockfd = socket(AF_INET, SOCK_STREAM, 0); 
+    if (browser->sockfd != -1) return;
+
+	browser->sockfd = socket(AF_INET, SOCK_STREAM, 0); 
     
     if (browser->sockfd == -1) { 
         printf("Socket creation failed: %s\n", strerror(errno)); 
@@ -216,9 +270,19 @@ void open_socket(Browser* browser) {
 
 /* 
  * Attempts to connect to the host server.
+ *
+ * @return SUCCESS or FAIL
  */
-void connect_server(Browser* browser) {
-    struct sockaddr_in servaddr; 
+int connect_server(Browser* browser) {
+    if (browser->connected) {
+        return SUCCESS;
+    }
+
+    if (browser->sockfd == -1) {
+        open_socket(browser);
+    }
+
+	struct sockaddr_in servaddr; 
     bzero(&(servaddr), sizeof(servaddr)); 
     servaddr.sin_family = AF_INET; 
 
@@ -230,7 +294,7 @@ void connect_server(Browser* browser) {
         if (server == NULL) {
             printf("No such host %s\n", browser->domain);
             close(browser->sockfd);
-            exit(1);
+            return FAIL;
         }
         struct in_addr** addr_list = (struct in_addr**) server->h_addr_list;
         servaddr.sin_addr = *addr_list[0];
@@ -238,46 +302,79 @@ void connect_server(Browser* browser) {
     }
 
     if (connect(browser->sockfd, (struct sockaddr*)&(servaddr), sizeof(servaddr)) != 0) { 
-        printf("Connection with server failed: %s\n", strerror(errno)); 
-        exit(0); 
+        printf("Connection with server failed: %s\n", strerror(errno));
+        browser->connected = 0;
+        return FAIL; 
     } else {
+        browser->connected = 1;
         printf("Connected to server\n"); 
+        return SUCCESS;
     }
 }
 
 /*
  * Sends GET request to server.
+ * 
+ * @return SUCCESS or FAIL
  */
-void request(Browser* browser){
+int request(Browser* browser){
     char request[4096];
+    
+    char* connection_type = (browser->use_proxy)? "keep-alive" : "close";
 
     snprintf(request, sizeof(request),
         "GET http://%s%s HTTP/1.1\r\n"
         "Host: %s \r\n"
         "User-Agent: MyOwnBrowser 1.0\r\n"
-        "Connection: close\r\n"
+        "Connection: %s\r\n"
         "\r\n", 
-        browser->domain, browser->path, browser->domain);
+        browser->domain, browser->path, browser->domain, connection_type);
 
     if (write(browser->sockfd, request, strlen(request)) < 0) {
         printf("Cannot send: %s\n",strerror(errno));
         close(browser->sockfd);
-        exit(0);
+        browser->sockfd = -1;
+        browser->connected = 0;
+        return FAIL;
     }
+
+    return SUCCESS;
+}
+
+/*
+ * Parse header for data length
+ *
+ * @return bytes length of content
+ */
+int get_content_length(char* response) {
+    char* ptr = strcasestr(response, "Content-Length:");
+
+    if (ptr != NULL) {
+        int length = 0;
+        if (sscanf(ptr + 15, "%d", &length) == 1) {
+            return length;
+        }
+    }
+    return -1;
 }
 
 /*
  * Recives HTTP response from server and writes it to memory.
  */
-void recieve(Browser* browser) { 
+void recieve(Browser* browser) {
     char buffer[MAXLINE];
     int n;
     int size = 4096;
     int write_index = 0;
 
-    free_page_data(browser);   
+    free_page_data(browser);
     browser->page_data = malloc(size * sizeof(char));
     MEMCHECK(browser->page_data);
+    browser->page_data[0] = '\0';
+
+    int header_recieved = 0;
+    int len = -1;
+    int header_len = 0;
 
     while ((n = read(browser->sockfd, buffer, MAXLINE - 1)) > 0) {
         buffer[n] = '\0';
@@ -290,12 +387,23 @@ void recieve(Browser* browser) {
 
         memcpy(browser->page_data + write_index, buffer, n);
         write_index += n;
-    }
-    
-    browser->page_data[write_index] = '\0';
+        browser->page_data[write_index] = '\0';
 
-    if (n < 0) {
-        printf("Failed to read from socket: %s\n", strerror(errno));
+        if (!header_recieved) {
+            char* header_end = strstr(browser->page_data, "\r\n\r\n");
+            if (header_end != NULL) {
+                header_recieved = 1;
+                header_len = (header_end - browser->page_data) + strlen("\r\n\r\n");
+                len = get_content_length(browser->page_data);
+            }
+        } 
+
+        if (header_recieved) {
+            int body_received = write_index - header_len;
+            if (len != -1 && body_received >= len) {
+                break;
+            } 
+        }
     }
 }
 

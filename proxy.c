@@ -18,6 +18,7 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <semaphore.h>
+#include <signal.h>
 
 #define MAXLINE 512
 #define MAXGETLEN 4096 
@@ -27,7 +28,8 @@
 #define PORT 80
 
 #define MAX_CLIENTS 10
-#define CLIENT_TIMEOUT 30
+#define CLIENT_TIMEOUT 20
+#define HOST_TIMEOUT 10
 
 #define FAIL 1
 #define SUCCESS 0
@@ -46,6 +48,8 @@ typedef struct Proxy {
 
 typedef struct ThreadArgs {
     int clientfd;
+    char* clientip;
+    int clientport;
     Proxy* proxy;
 } ThreadArgs;
 
@@ -73,6 +77,7 @@ void delete_cache();
  * Entry to the program. Outputs Port/IP. Wipes the cache and starts the loop.
  */
 int main() {
+    signal(SIGPIPE, SIG_IGN); // prevents crash on a socket error
     delete_cache();
     srand(time(NULL));
     
@@ -95,16 +100,16 @@ int main() {
 }
 
 /* 
- * Handles a single client connection. Loops to support persistent connections,
- * processing multiple requests until the client disconnects or times out.
+ * Handles one client connection.
  *
  * @param args ThreadArgs containing clientfd and proxy pointer
  */
 void thread(void* args) {
     ThreadArgs* T = (ThreadArgs*) args;
     int clientfd = T->clientfd;
+    char* ip = T->clientip;
+    int port = T->clientport;
     Proxy* proxy = T->proxy;   
-    free(T);
 
     struct timeval tv;
     tv.tv_sec = CLIENT_TIMEOUT;
@@ -121,6 +126,8 @@ void thread(void* args) {
         memset(buffer, 0, sizeof(buffer));        
         int n = recv(clientfd, buffer, MAXGETLEN - 1, 0);
 
+        printf("\nEVENT -- IP: %s Port: %d\n", ip, port);    
+    
         if (n <= 0) {
             if (n == 0) {
                 printf("Client disconnected\n");
@@ -131,20 +138,24 @@ void thread(void* args) {
         }
         buffer[n] = '\0';
 
-        printf("DEBUG: Received Request:\n---\n%s\n---\n", buffer);
-        
         if (validate_req(buffer, clientfd) == FAIL) {
             send_status(400, clientfd); 
-            break;		
+            continue;		
+        }
+
+        char* keep_alive_ptr = strstr(buffer, "Connection: keep-alive");
+        if (keep_alive_ptr != NULL) {
+            memcpy(keep_alive_ptr, "Connection: close     ", strlen("Connection: close     "));
         }
 
         if (parse_url(proxy, buffer, domain, path, resource_name) == FAIL) {
             send_status(400, clientfd);
-            break;
+            continue;
         }
         
         printf("Requested URL: %s%s\n", domain, path);
 
+        printf("Sending data\n");
         if (use_cache(proxy, resource_name, clientfd) == SUCCESS) {
             printf("Cache hit on %s\n", resource_name);
         } else {
@@ -152,29 +163,26 @@ void thread(void* args) {
 
             if (get_host_socket(&hostfd) == FAIL) {
                 send_status(504, clientfd);
-                break;
+                continue;
             }
 
             if (contact_host(proxy, resource_name, domain, path, hostfd, clientfd, buffer) == FAIL) {
                 send_status(504, clientfd);
-                break;
+                continue;
             }	
         }
 
         printf("Data sent\n");
-
-        if (strstr(buffer, "Connection: close") != NULL) {
-            printf("Client requested connection close\n");
-            break;
-        }
     }
-
+    
+    printf("Closed client thread: IP %s Port %d\n", ip, port); 
+    free(T);
     close(clientfd);
     sem_post(&client_sem);
 }
 
 /* 
- * Main loop that just waits for connections and handles the request.
+ * Waits for connections and spawns a thread per client connection.
  *
  * @param proxy the main struct
  */
@@ -200,13 +208,13 @@ void recieve_requests(Proxy* proxy) {
         pthread_t t;
         ThreadArgs* args = malloc(sizeof(ThreadArgs));
         args->clientfd = clientfd;
+        args->clientip = inet_ntoa(client_addr.sin_addr); 
+        args->clientport = ntohs(client_addr.sin_port);
         args->proxy = proxy;
 	    pthread_create(&t, NULL, (void*) thread, args);	
         pthread_detach(t);
 
-        printf("\nThread spawned:\nClient IP: %s, Port: %d\n", 
-            inet_ntoa(client_addr.sin_addr), 
-            ntohs(client_addr.sin_port));
+        printf("\nNew client thread: IP %s Port %d\n", args->clientip, args->clientport); 
      } 
 }
 
@@ -216,26 +224,36 @@ void recieve_requests(Proxy* proxy) {
  * @param code the status code like 400 or 504
  * @param clientfd where to send the error
  */
-void send_status(int code, int clientfd){
-    char* msg;
+void send_status(int code, int clientfd) {
+    char response[MAXLINE];
+    char* body;
+    char* status;
 
     switch (code) {
         case 400:
-            msg = "HTTP/1.1 400 Bad Request\r\n\r\nRequest is not HTTP/1.1 GET\0";
-            send(clientfd, msg, strlen(msg), 0);
-            printf("Bad request\nError 400 sent\n"); 
+            status = "HTTP/1.1 400 Bad Request";
+            body = "Request is not HTTP/1.1 GET";
             break;
         case 504:
-            msg = "HTTP/1.1 504 Bad Gateway\r\n\r\nFailed to communicate with host\0";
-		    send(clientfd, msg, strlen(msg), 0);
-            printf("Bad gateway\nError 504 sent\n");
+            status = "HTTP/1.1 504 Bad Gateway";
+            body = "Failed to communicate with host";
             break;
         default:
-            msg = "HTTP/1.1 500 Server Error\r\n\r\nUnknown error occurred\0";
-		    send(clientfd, msg, strlen(msg), 0);
-            printf("Server error\nError 500 sent\n");
+            status = "HTTP/1.1 500 Server Error";
+            body = "An unknown error occurred";
             break;
-    } 
+    }
+
+    snprintf(response, sizeof(response),
+             "%s\r\n"
+             "Content-Length: %ld\r\n"
+             "Connection: keep-alive\r\n"
+             "\r\n"
+             "%s",
+             status, strlen(body), body);
+
+    send(clientfd, response, strlen(response), 0);
+    printf("Sent %d error to client\n", code);
 }
 
 /* 
@@ -350,7 +368,12 @@ int parse_status_code(char* response) {
  */
 int get_host_socket(int* hostfd) {
     int fd = socket(AF_INET, SOCK_STREAM, 0); 
-    
+
+    struct timeval tv;
+    tv.tv_sec = 10; 
+    tv.tv_usec = 0;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof(tv));
+
     if (fd < 0) { 
         printf("Socket creation failed: %s\n", strerror(errno)); 
         return FAIL; 
@@ -390,7 +413,7 @@ int connect_to_host(Proxy* proxy, int hostfd, char* domain) {
         return FAIL; 
     } else {
         printf("Connected to host server\n"); 
-    }
+   }
 
 	return SUCCESS;
 }
@@ -503,7 +526,12 @@ int get_from_host(Proxy* proxy, char* resource_name, int hostfd, int clientfd) {
  * @return SUCCESS if everything worked, FAIL if any part broke
  */
 int contact_host(Proxy* proxy, char* resource_name, char* domain, char* path, int hostfd, int clientfd, char* buffer) {
-	if (connect_to_host(proxy, hostfd, domain) || request_from_host(proxy, hostfd, buffer) || get_from_host(proxy, resource_name, hostfd, clientfd)) { 
+	if (connect_to_host(proxy, hostfd, domain)) {
+        return FAIL;
+    }
+
+    if (request_from_host(proxy, hostfd, buffer) || get_from_host(proxy, resource_name, hostfd, clientfd)) { 
+        close(hostfd);
         return FAIL;		
 	}
 
