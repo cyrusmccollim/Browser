@@ -37,6 +37,7 @@ int ensure_connection(Browser* browser);
 int request(Browser* browser);
 void recieve(Browser* browser);
 int get_content_length(char* response);
+int is_chunked(char* response);
 
 int forward(Browser* browser);
 int backward(Browser* browser);

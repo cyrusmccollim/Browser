@@ -125,6 +125,18 @@ int get_content_length(char* response) {
 }
 
 /*
+ * Checks if the response body is sent in chunks.
+ *
+ * @return 1 if chunked, 0 if not
+ */
+int is_chunked(char* response) {
+    if (strcasestr(response, "Transfer-Encoding: chunked") != NULL) {
+        return 1;
+    }
+    return 0;
+}
+
+/*
  * Recives HTTP response from server and writes it to memory.
  */
 void recieve(Browser* browser) {
@@ -167,6 +179,10 @@ void recieve(Browser* browser) {
         if (header_recieved) {
             int body_received = write_index - header_len;
             if (len != -1 && body_received >= len) {
+                break;
+            }
+            char* last_chunk = strstr(browser->page_data, "\r\n0\r\n\r\n");
+            if (is_chunked(browser->page_data) && last_chunk != NULL) {
                 break;
             }
         }

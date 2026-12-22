@@ -171,3 +171,4 @@ void print_navigation(Browser* browser) {
         }
     }
 }
+
