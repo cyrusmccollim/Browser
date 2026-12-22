@@ -1,19 +1,16 @@
 CC=gcc
-FLAG=-Wall
+FLAG=-Wall -Isrc
+
+BROWSER_SRC=src/browser/main.c src/browser/page.c src/browser/net.c src/browser/history.c
+PROXY_SRC=src/proxy/main.c src/proxy/http.c src/proxy/host.c src/proxy/cache.c
 
 all: browser proxy
 
-browser: browser.o
-	$(CC) $(FLAG) browser.o -o browser
+browser: $(BROWSER_SRC) src/browser/browser.h src/common.h
+	$(CC) $(FLAG) $(BROWSER_SRC) -o browser
 
-browser.o: browser.c
-	$(CC) $(FLAG) -c browser.c 
-
-proxy: proxy.o
-	$(CC) $(FLAG) proxy.o -o proxy 
-
-proxy.o: proxy.c
-	$(CC) $(FLAG) -c proxy.c
+proxy: $(PROXY_SRC) src/proxy/proxy.h src/common.h
+	$(CC) $(FLAG) $(PROXY_SRC) -o proxy -pthread
 
 clean:
-	rm -f *.o browser proxy
+	rm -f browser proxy
