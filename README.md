@@ -2,11 +2,13 @@
 
 A simple web browser and caching proxy server written in C.
 
-## What it does
+<img src="demo/browser.png" alt="Browser demo" width="400">
 
-- **Browser:** a command-line HTTP client that fetches pages, with history and refresh
-- **Proxy:** sits between the browser and the web, caching pages to disk for repeat visits
-- **Concurrency:** handles multiple clients at once on persistent connections
+## Features
+
+- A command-line HTTP client that fetches pages, with history and refresh
+- A proxy server sits between the browser and the web, caching pages to disk for repeat visits
+- Handles multiple clients at once on persistent connections
 
 ## Usage
 
